@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using SagerNet;
 using SFW.Profiles;
 using SFW.Settings;
@@ -20,15 +19,6 @@ internal sealed partial class ToolsPage
         _ => StatusTone.Neutral,
     };
 
-    private static void AddNetworkRows(SettingsGroup group, string[]? ipv4, string[]? ipv6, string[]? dns, int mtu, long since)
-    {
-        if (ipv4 is { Length: > 0 }) group.Items.Add(ToolUI.KeyValueCard("IPv4", string.Join(", ", ipv4), mono: true));
-        if (ipv6 is { Length: > 0 }) group.Items.Add(ToolUI.KeyValueCard("IPv6", string.Join(", ", ipv6), mono: true));
-        if (dns is { Length: > 0 }) group.Items.Add(ToolUI.KeyValueCard("DNS", string.Join(", ", dns), mono: true));
-        if (mtu > 0) group.Items.Add(ToolUI.KeyValueCard("MTU", mtu.ToString(), mono: true));
-        if (since > 0) group.Items.Add(ToolUI.KeyValueCard("Connected", ToolUI.FormatRelativeTime(since)));
-    }
-
     private static void FocusWhenLoaded(Control control)
     {
         control.Loaded += Focus;
@@ -40,21 +30,6 @@ internal sealed partial class ToolsPage
         }
     }
 
-    private static SettingsCard VerifyingCard() => new()
-    {
-        HorizontalContentAlignment = HorizontalAlignment.Left,
-        Content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            Children =
-            {
-                new ProgressRing { IsActive = true, Width = 16, Height = 16 },
-                new TextBlock { Text = "Verifying", VerticalAlignment = VerticalAlignment.Center },
-            },
-        },
-    };
-
     private static SettingsCard MessageCard(string text, bool secondary = false) => new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Left,
@@ -63,585 +38,315 @@ internal sealed partial class ToolsPage
             Text = text,
             Style = secondary ? AppTheme.Style("DetailStyle") : null,
             TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
         },
     };
 
-    private IKEv2EndpointStatus? FindIkeV2Endpoint(string tag)
-    {
-        foreach (var item in _ikeV2Endpoints)
-            if (item.EndpointTag == tag) return item;
-        return null;
-    }
+    private string VpnTitle(VPNEndpointStatus endpoint) =>
+        _vpnEndpoints.Any(e => e.ProtocolName == endpoint.ProtocolName && e.EndpointTag != endpoint.EndpointTag)
+            ? $"{endpoint.ProtocolName}: {endpoint.EndpointTag}"
+            : endpoint.ProtocolName;
 
-    private OpenVPNEndpointStatus? FindOpenVpnEndpoint(string tag)
-    {
-        foreach (var item in _openVpnEndpoints)
-            if (item.EndpointTag == tag) return item;
-        return null;
-    }
-
-    private OpenConnectEndpointStatus? FindOpenConnectEndpoint(string tag)
-    {
-        foreach (var item in _openConnectEndpoints)
-            if (item.EndpointTag == tag) return item;
-        return null;
-    }
-
-    private sealed class IkeV2EndpointPage : ToolSubView
+    private sealed class VpnEndpointPage : ToolSubView
     {
         private readonly ToolsPage _page;
         private readonly string _tag;
         private readonly ScrollViewer _scroll;
         private readonly SettingsGroup _statusGroup = new();
-        private string _lastError = "";
-        private string _signature = "";
+        private readonly VpnAuthSection _auth;
+
+        private readonly record struct Row(string Label, string Value, bool Mono = false);
+        private (string State, string Text, string LastError) _state;
+        private Row[] _rows = [];
 
         public override UIElement View => _scroll;
 
-        public IkeV2EndpointPage(ToolsPage page, string tag)
-            : base(page._ikeV2Endpoints.Length > 1 && tag.Length > 0 ? $"IKEv2: {tag}" : "IKEv2")
+        public VpnEndpointPage(ToolsPage page, VPNEndpointStatus endpoint) : base(page.VpnTitle(endpoint))
         {
             _page = page;
-            _tag = tag;
+            _tag = endpoint.EndpointTag;
             var root = ToolUI.PageStack();
             root.Children.Add(ToolUI.SectionHeading("Status", first: true));
             root.Children.Add(_statusGroup);
+            _auth = new VpnAuthSection(page);
+            root.Children.Add(_auth.View);
             _scroll = ToolUI.PageScroll(root);
-            _page.IkeV2Updated += Refresh;
-            Refresh();
+
+            _page.VpnUpdated += Refresh;
+            Update(endpoint);
         }
 
         private void Refresh()
         {
-            if (_page.FindIkeV2Endpoint(_tag) is not { } endpoint)
+            foreach (var endpoint in _page._vpnEndpoints)
             {
-                _page.PopIfCurrent(this);
+                if (endpoint.EndpointTag != _tag) continue;
+                Title = _page.VpnTitle(endpoint);
+                Update(endpoint);
                 return;
             }
-            Title = _page._ikeV2Endpoints.Length > 1 && _tag.Length > 0 ? $"IKEv2: {_tag}" : "IKEv2";
-            var err = endpoint.Error.Length > 0 ? endpoint.Error : endpoint.LastError;
-            if (err.Length > 0 && err != _lastError)
-            {
-                _lastError = err;
-                _page.ShowError(err);
-            }
-            else if (err.Length == 0)
-            {
-                _lastError = "";
-            }
+            _page.PopIfCurrent(this);
+        }
 
-            var info = endpoint.HasTunnelInfo ? endpoint.TunnelInfo : default;
-            var sig = $"{endpoint.State}|{endpoint.StateText}|{endpoint.HasTunnelInfo}|{info.Server}|{info.Transport}|{info.LocalAddress}|{info.RemoteAddress}|{string.Join(",", info.IPv4 ?? [])}|{string.Join(",", info.IPv6 ?? [])}|{string.Join(",", info.DNS ?? [])}|{info.MTU}|{info.ConnectedSince}";
-            if (sig == _signature) return;
-            _signature = sig;
-
+        private void Update(VPNEndpointStatus endpoint)
+        {
+            _auth.Update(endpoint);
+            var state = (endpoint.State, endpoint.StateText, endpoint.LastError);
+            var info = endpoint.TunnelInfo;
+            Row[] rows = endpoint.HasTunnelInfo ?
+            [
+                new("Server", info.Server),
+                new("Flavor", info.Flavor),
+                new("Transport", info.Transport),
+                new("Network", info.Network),
+                new("Cipher", info.Cipher),
+                new("Authentication", info.AuthMethod),
+                new("Local address", info.LocalAddress, true),
+                new("Remote address", info.RemoteAddress, true),
+                new("IPv4", string.Join(", ", info.IPv4), true),
+                new("IPv6", string.Join(", ", info.IPv6), true),
+                new("DNS", string.Join(", ", info.DNS), true),
+                new("MTU", info.MTU > 0 ? info.MTU.ToString() : "", true),
+                new("Connected", info.ConnectedSince > 0 ? ToolUI.FormatRelativeTime(info.ConnectedSince) : ""),
+            ] : [];
+            if (_state == state && _rows.SequenceEqual(rows)) return;
+            _state = state;
+            _rows = rows;
             _statusGroup.Items.Clear();
             _statusGroup.Items.Add(ToolUI.KeyValueCard("State", "", customValue: StatePill(TunnelStateTone(endpoint.State), endpoint.StateText)));
-            if (endpoint.HasTunnelInfo)
-            {
-                var tunnel = endpoint.TunnelInfo;
-                if (!string.IsNullOrEmpty(tunnel.Server)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Server", tunnel.Server));
-                if (!string.IsNullOrEmpty(tunnel.Transport)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Transport", tunnel.Transport));
-                if (!string.IsNullOrEmpty(tunnel.LocalAddress)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Local address", tunnel.LocalAddress, mono: true));
-                if (!string.IsNullOrEmpty(tunnel.RemoteAddress)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Remote address", tunnel.RemoteAddress, mono: true));
-                AddNetworkRows(_statusGroup, tunnel.IPv4, tunnel.IPv6, tunnel.DNS, tunnel.MTU, tunnel.ConnectedSince);
-            }
-        }
-
-        public override void Dispose() => _page.IkeV2Updated -= Refresh;
-    }
-
-    private sealed class OpenVpnEndpointPage : ToolSubView
-    {
-        private readonly ToolsPage _page;
-        private readonly string _tag;
-        private readonly ScrollViewer _scroll;
-        private readonly SettingsGroup _statusGroup = new();
-        private readonly StackPanel _authSection = new() { Visibility = Visibility.Collapsed };
-        private readonly SettingsGroup _authGroup = new();
-        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
-
-        private string _statusSignature = "";
-        private string _activeChallengeId = "";
-        private string _lastEndpointError = "";
-        private string _lastPreviousError = "";
-        private long _deadline;
-        private TextBlock? _expiresValue;
-        private List<Control> _inputs = [];
-        private SettingsCard? _submitCard;
-        private bool _submitting;
-        private bool _submitted;
-
-        public override UIElement View => _scroll;
-
-        public OpenVpnEndpointPage(ToolsPage page, string tag)
-            : base(page._openVpnEndpoints.Length > 1 && tag.Length > 0 ? $"OpenVPN: {tag}" : "OpenVPN")
-        {
-            _page = page;
-            _tag = tag;
-            var root = ToolUI.PageStack();
-            root.Children.Add(ToolUI.SectionHeading("Status", first: true));
-            root.Children.Add(_statusGroup);
-            _authSection.Children.Add(ToolUI.SectionHeading("Authentication"));
-            _authSection.Children.Add(_authGroup);
-            root.Children.Add(_authSection);
-            _scroll = ToolUI.PageScroll(root);
-
-            _timer.Tick += (_, _) => UpdateCountdown();
-            _page.OpenVpnUpdated += Refresh;
-            Refresh();
-        }
-
-        private void Refresh()
-        {
-            if (_page.FindOpenVpnEndpoint(_tag) is not { } endpoint)
-            {
-                _page.PopIfCurrent(this);
-                return;
-            }
-            Title = _page._openVpnEndpoints.Length > 1 && _tag.Length > 0 ? $"OpenVPN: {_tag}" : "OpenVPN";
-
-            if (endpoint.Error.Length > 0 && endpoint.Error != _lastEndpointError)
-            {
-                _lastEndpointError = endpoint.Error;
-                _page.ShowError(endpoint.Error);
-            }
-            else if (endpoint.Error.Length == 0)
-            {
-                _lastEndpointError = "";
-            }
-
-            var hasInfo = endpoint.HasTunnelInfo && endpoint.State == "connected";
-            var info = hasInfo ? endpoint.TunnelInfo : default;
-            var sig = $"{endpoint.State}|{endpoint.StateText}|{hasInfo}|{info.Server}|{info.Network}|{info.Cipher}|{string.Join(",", info.IPv4 ?? [])}|{string.Join(",", info.IPv6 ?? [])}|{string.Join(",", info.DNS ?? [])}|{info.MTU}|{info.ConnectedSince}";
-            if (sig != _statusSignature)
-            {
-                _statusSignature = sig;
-                _statusGroup.Items.Clear();
-                _statusGroup.Items.Add(ToolUI.KeyValueCard("State", "", customValue: StatePill(TunnelStateTone(endpoint.State), endpoint.StateText)));
-                if (hasInfo)
-                {
-                    var tunnel = endpoint.TunnelInfo;
-                    if (!string.IsNullOrEmpty(tunnel.Server)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Server", tunnel.Server));
-                    if (!string.IsNullOrEmpty(tunnel.Network)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Network", tunnel.Network));
-                    if (!string.IsNullOrEmpty(tunnel.Cipher)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Cipher", tunnel.Cipher));
-                    AddNetworkRows(_statusGroup, tunnel.IPv4, tunnel.IPv6, tunnel.DNS, tunnel.MTU, tunnel.ConnectedSince);
-                }
-            }
-
-            var hasAuth = endpoint.State == "auth-pending" && endpoint.HasChallenge &&
-                endpoint.Challenge.Kind is "open-url" or "credentials" or "secret";
-            if (!hasAuth)
-            {
-                _authSection.Visibility = Visibility.Collapsed;
-                _activeChallengeId = "";
-                _lastPreviousError = "";
-                _timer.Stop();
-                return;
-            }
-
-            var challenge = endpoint.Challenge;
-            if (challenge.PreviousError.Length > 0 && challenge.PreviousError != _lastPreviousError)
-            {
-                _lastPreviousError = challenge.PreviousError;
-                _page.ShowError(challenge.PreviousError);
-            }
-
-            _authSection.Visibility = Visibility.Visible;
-            if (_activeChallengeId == challenge.ID) return;
-            _activeChallengeId = challenge.ID;
-            BuildChallengeForm(challenge);
-        }
-
-        private void BuildChallengeForm(OpenVPNChallenge challenge)
-        {
-            _timer.Stop();
-            _authGroup.Items.Clear();
-            _inputs = [];
-            _expiresValue = null;
-            _submitCard = null;
-            _submitting = false;
-            _submitted = false;
-            _deadline = challenge.Deadline;
-
-            if (challenge.Kind == "open-url")
-            {
-                if (challenge.Message.Length > 0)
-                    _authGroup.Items.Add(MessageCard(challenge.Message));
-                _authGroup.Items.Add(ToolUI.ActionCard("Open auth URL", AppIcons.Open, onClick: async () =>
-                {
-                    try { await OpenUrlAsync(challenge.URL); }
-                    catch (Exception error) { _page.ShowError(error.Message); }
-                }));
-                _authGroup.Items.Add(ToolUI.ActionCard("Show auth URL QR code", AppIcons.QrCode, onClick: async () =>
-                {
-                    try { await ProfileShare.ShowLinkAsync(_page.XamlRoot, challenge.URL, "Auth URL"); }
-                    catch (Exception error) { _page.ShowError(error.Message); }
-                }));
-                return;
-            }
-
-            if (challenge.Message.Length > 0)
-                _authGroup.Items.Add(MessageCard(challenge.Message));
-            if (_deadline > 0)
-            {
-                _expiresValue = ToolUI.ValueText();
-                _authGroup.Items.Add(ToolUI.KeyValueCard("Expires", "", customValue: _expiresValue));
-            }
-
-            var username = new TextBox { Style = AppTheme.Style("SettingsTextBoxStyle"), Text = challenge.Username };
-            AutomationProperties.SetName(username, "Username");
-            var password = new PasswordBox { Style = AppTheme.Style("SettingsPasswordBoxStyle") };
-            AutomationProperties.SetName(password, "Password");
-            if (challenge.Kind == "credentials")
-            {
-                _inputs.Add(username);
-                _inputs.Add(password);
-                _authGroup.Items.Add(ToolUI.ControlCard("Username", username));
-                _authGroup.Items.Add(ToolUI.ControlCard("Password", password));
-                FocusWhenLoaded(challenge.Username.Length == 0 ? username : password);
-            }
-
-            Func<string> readSecret = () => "";
-            if (challenge.Kind == "secret" || challenge.SecretMessage.Length > 0)
-            {
-                var label = challenge.SecretMessage.Length == 0 ? "Response" : challenge.SecretMessage;
-                if (challenge.Echo)
-                {
-                    var text = new TextBox { Style = AppTheme.Style("SettingsTextBoxStyle") };
-                    AutomationProperties.SetName(text, label);
-                    _inputs.Add(text);
-                    readSecret = () => text.Text;
-                    _authGroup.Items.Add(ToolUI.ControlCard(label, text));
-                    if (challenge.Kind == "secret") FocusWhenLoaded(text);
-                }
-                else
-                {
-                    var box = new PasswordBox { Style = AppTheme.Style("SettingsPasswordBoxStyle") };
-                    AutomationProperties.SetName(box, label);
-                    _inputs.Add(box);
-                    readSecret = () => box.Password;
-                    _authGroup.Items.Add(ToolUI.ControlCard(label, box));
-                    if (challenge.Kind == "secret") FocusWhenLoaded(box);
-                }
-            }
-
-            async Task SubmitAsync()
-            {
-                if (_submitting || _submitted || _page._client is not { } client) return;
-                if (_deadline > 0 && _deadline <= DateTimeOffset.Now.ToUnixTimeSeconds())
-                {
-                    UpdateCountdown();
-                    return;
-                }
-                _submitting = true;
-                UpdateEditable();
-                try
-                {
-                    var credentials = challenge.Kind == "credentials";
-                    var response = new OpenVPNChallengeResponse(
-                        credentials ? username.Text : "", credentials ? password.Password : "", readSecret());
-                    await Task.Run(() => client.SubmitOpenVPNChallengeResponse(_tag, challenge.ID, response));
-                    if (client != _page._client || _activeChallengeId != challenge.ID) return;
-                    _submitted = true;
-                    _timer.Stop();
-                    _authGroup.Items.Clear();
-                    _authGroup.Items.Add(VerifyingCard());
-                }
-                catch (Exception error)
-                {
-                    if (client == _page._client) _page.ShowError(error.Message);
-                }
-                finally
-                {
-                    _submitting = false;
-                    if (!_submitted) UpdateEditable();
-                }
-            }
-
-            foreach (var input in _inputs)
-            {
-                input.KeyDown += async (_, args) =>
-                {
-                    if (args.Key == VirtualKey.Enter)
-                    {
-                        args.Handled = true;
-                        await SubmitAsync();
-                    }
-                };
-            }
-
-            _submitCard = ToolUI.ActionCard("Submit", onClick: async () => await SubmitAsync());
-            _authGroup.Items.Add(_submitCard);
-
-            if (_deadline > 0)
-            {
-                UpdateCountdown();
-                _timer.Start();
-            }
-        }
-
-        private void UpdateCountdown()
-        {
-            if (_deadline <= 0 || _expiresValue == null) return;
-            var remaining = Math.Max(0, _deadline - DateTimeOffset.Now.ToUnixTimeSeconds());
-            _expiresValue.Text = $"{remaining / 60}:{remaining % 60:D2}";
-            UpdateEditable();
-            if (remaining == 0) _timer.Stop();
-        }
-
-        private void UpdateEditable()
-        {
-            var expired = _deadline > 0 && _deadline <= DateTimeOffset.Now.ToUnixTimeSeconds();
-            var editable = !_submitting && !expired;
-            foreach (var input in _inputs) input.IsEnabled = editable;
-            if (_submitCard != null)
-            {
-                _submitCard.IsEnabled = editable;
-                _submitCard.IsBusy = _submitting;
-            }
-        }
-
-        public override void OnNavigatedFrom() => _timer.Stop();
-
-        public override void OnNavigatedTo()
-        {
-            if (_deadline > 0 && !_submitted && _activeChallengeId.Length > 0)
-            {
-                UpdateCountdown();
-                if (_deadline > DateTimeOffset.Now.ToUnixTimeSeconds()) _timer.Start();
-            }
+            if (endpoint.LastError.Length > 0) _statusGroup.Items.Add(ToolUI.KeyValueCard("Last error", endpoint.LastError));
+            foreach (var row in rows)
+                if (row.Value.Length > 0) _statusGroup.Items.Add(ToolUI.KeyValueCard(row.Label, row.Value, row.Mono));
         }
 
         public override void Dispose()
         {
-            _timer.Stop();
-            _page.OpenVpnUpdated -= Refresh;
+            _page.VpnUpdated -= Refresh;
+            _auth.Dispose();
         }
     }
 
-    private sealed class OpenConnectEndpointPage : ToolSubView
+    private sealed class VpnAuthSection : IDisposable
     {
         private readonly ToolsPage _page;
-        private readonly string _tag;
-        private readonly ScrollViewer _scroll;
-        private readonly SettingsGroup _statusGroup = new();
-        private readonly StackPanel _authSection = new() { Visibility = Visibility.Collapsed };
         private readonly SettingsGroup _authGroup = new();
+        private VPNAuthChallenge? _challenge;
+        private string _error = "";
 
-        private string _statusSignature = "";
-        private string _activeChallengeId = "";
-        private string _lastEndpointError = "";
-        private string _lastChallengeError = "";
+        public StackPanel View { get; } = new() { Visibility = Visibility.Collapsed };
 
-        public override UIElement View => _scroll;
-
-        public OpenConnectEndpointPage(ToolsPage page, string tag)
-            : base(page._openConnectEndpoints.Length > 1 && tag.Length > 0 ? $"OpenConnect: {tag}" : "OpenConnect")
+        public VpnAuthSection(ToolsPage page)
         {
             _page = page;
-            _tag = tag;
-            var root = ToolUI.PageStack();
-            root.Children.Add(ToolUI.SectionHeading("Status", first: true));
-            root.Children.Add(_statusGroup);
-            _authSection.Children.Add(ToolUI.SectionHeading("Authentication"));
-            _authSection.Children.Add(_authGroup);
-            root.Children.Add(_authSection);
-            _scroll = ToolUI.PageScroll(root);
-            _page.OpenConnectUpdated += Refresh;
-            Refresh();
+            View.Children.Add(ToolUI.SectionHeading("Authentication"));
+            View.Children.Add(_authGroup);
         }
 
-        private void Refresh()
+        public void Update(VPNEndpointStatus endpoint)
         {
-            if (_page.FindOpenConnectEndpoint(_tag) is not { } endpoint)
-            {
-                _page.PopIfCurrent(this);
-                return;
-            }
-            Title = _page._openConnectEndpoints.Length > 1 && _tag.Length > 0 ? $"OpenConnect: {_tag}" : "OpenConnect";
+            var previous = _challenge;
+            _challenge = endpoint.HasAuthChallenge ? endpoint.AuthChallenge : null;
+            var error = _challenge is { Error.Length: > 0 } failed ? failed.Error : endpoint.Error;
+            if (error.Length > 0 && (error != _error || previous?.Target != _challenge?.Target)) _page.ShowError(error);
+            _error = error;
 
-            if (endpoint.Error.Length > 0 && endpoint.Error != _lastEndpointError)
-            {
-                _lastEndpointError = endpoint.Error;
-                _page.ShowError(endpoint.Error);
-            }
-            else if (endpoint.Error.Length == 0)
-            {
-                _lastEndpointError = "";
-            }
+            var changed = previous?.Target != _challenge?.Target || previous?.Deadline != _challenge?.Deadline ||
+                previous?.HasForm != _challenge?.HasForm || previous?.HasBrowser != _challenge?.HasBrowser ||
+                previous?.HasLinks != _challenge?.HasLinks;
+            if (previous is { HasLinks: true } old && _challenge is { HasLinks: true } current)
+                changed |= old.Links.CanRequestDeviceCode != current.Links.CanRequestDeviceCode ||
+                    !old.Links.URLs.SequenceEqual(current.Links.URLs);
+            if (!changed) return;
 
-            var hasInfo = endpoint.HasTunnelInfo && endpoint.State == "connected";
-            var info = hasInfo ? endpoint.TunnelInfo : default;
-            var sig = $"{endpoint.State}|{endpoint.StateText}|{hasInfo}|{info.Server}|{info.Flavor}|{info.Transport}|{string.Join(",", info.IPv4 ?? [])}|{string.Join(",", info.IPv6 ?? [])}|{string.Join(",", info.DNS ?? [])}|{info.MTU}|{info.ConnectedSince}";
-            if (sig != _statusSignature)
-            {
-                _statusSignature = sig;
-                _statusGroup.Items.Clear();
-                _statusGroup.Items.Add(ToolUI.KeyValueCard("State", "", customValue: StatePill(TunnelStateTone(endpoint.State), endpoint.StateText)));
-                if (hasInfo)
-                {
-                    var tunnel = endpoint.TunnelInfo;
-                    if (!string.IsNullOrEmpty(tunnel.Server)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Server", tunnel.Server));
-                    if (!string.IsNullOrEmpty(tunnel.Flavor)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Flavor", tunnel.Flavor));
-                    if (!string.IsNullOrEmpty(tunnel.Transport)) _statusGroup.Items.Add(ToolUI.KeyValueCard("Transport", tunnel.Transport));
-                    AddNetworkRows(_statusGroup, tunnel.IPv4, tunnel.IPv6, tunnel.DNS, tunnel.MTU, tunnel.ConnectedSince);
-                }
-            }
-
-            var hasAuth = endpoint.State == "auth-pending" && endpoint.HasAuthChallenge;
-            if (!hasAuth)
-            {
-                _authSection.Visibility = Visibility.Collapsed;
-                _activeChallengeId = "";
-                _lastChallengeError = "";
-                return;
-            }
-
-            var challenge = endpoint.AuthChallenge;
-            if (challenge.Error.Length > 0 && challenge.Error != _lastChallengeError)
-            {
-                _lastChallengeError = challenge.Error;
-                _page.ShowError(challenge.Error);
-            }
-
-            _authSection.Visibility = Visibility.Visible;
-            if (_activeChallengeId == challenge.ID) return;
-            _activeChallengeId = challenge.ID;
-            BuildChallenge(challenge);
-        }
-
-        private void BuildChallenge(OpenConnectAuthChallenge challenge)
-        {
             _authGroup.Items.Clear();
-            if (challenge.Banner.Length > 0)
-                _authGroup.Items.Add(MessageCard(challenge.Banner, secondary: true));
-            if (challenge.Message.Length > 0)
-                _authGroup.Items.Add(MessageCard(challenge.Message));
-
-            if (challenge.HasBrowser)
-            {
-                SettingsCard? continueCard = null;
-                SettingsCard? cancelCard = null;
-                continueCard = ToolUI.ActionCard("Continue", onClick: async () =>
-                {
-                    if (_page._client is not { } client) return;
-                    continueCard!.IsEnabled = false;
-                    continueCard.IsBusy = true;
-                    try { await _page.SignInAsync(client, _tag, challenge); }
-                    catch (Exception error) { if (client == _page._client) _page.ShowError(error.Message); }
-                    finally
-                    {
-                        continueCard.IsBusy = false;
-                        continueCard.IsEnabled = true;
-                    }
-                });
-                cancelCard = ToolUI.ActionCard("Cancel", destructive: true, onClick: async () =>
-                {
-                    if (_page._client is not { } client) return;
-                    cancelCard!.IsEnabled = false;
-                    try { await Task.Run(() => client.CancelOpenConnectAuthChallenge(_tag, challenge.ID)); }
-                    catch (Exception error) { if (client == _page._client) _page.ShowError(error.Message); }
-                    finally { cancelCard.IsEnabled = true; }
-                });
-                _authGroup.Items.Add(continueCard);
-                _authGroup.Items.Add(cancelCard);
-                return;
-            }
-
-            if (challenge.HasForm)
-            {
-                var inputs = new List<Control>();
-                var answers = new Dictionary<string, Func<string>>();
-                var firstEmpty = Array.FindIndex(challenge.Form.Fields, field => field.Kind != "select" && field.Value.Length == 0);
-                foreach (var field in challenge.Form.Fields)
-                {
-                    var label = field.Label.Length == 0 ? field.Name : field.Label;
-                    switch (field.Kind)
-                    {
-                        case "select":
-                            var choices = new ComboBox
-                            {
-                                Style = AppTheme.Style("SettingsComboBoxStyle"),
-                                ItemsSource = field.Options.Select(o => o.Label).ToArray(),
-                                SelectedIndex = field.Options.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(field.Options, option => option.Value == field.Value)),
-                                Width = 240,
-                            };
-                            AutomationProperties.SetName(choices, label);
-                            inputs.Add(choices);
-                            _authGroup.Items.Add(ToolUI.ControlCard(label, choices));
-                            answers[field.SubmissionKey] = () => choices.SelectedIndex < 0 || choices.SelectedIndex >= field.Options.Length
-                                ? "" : field.Options[choices.SelectedIndex].Value;
-                            break;
-                        case "password":
-                            var password = new PasswordBox { Style = AppTheme.Style("SettingsPasswordBoxStyle"), Password = field.Value };
-                            AutomationProperties.SetName(password, label);
-                            inputs.Add(password);
-                            _authGroup.Items.Add(ToolUI.ControlCard(label, password));
-                            if (inputs.Count - 1 == firstEmpty) FocusWhenLoaded(password);
-                            answers[field.SubmissionKey] = () => password.Password;
-                            break;
-                        default:
-                            var text = new TextBox { Style = AppTheme.Style("SettingsTextBoxStyle"), Text = field.Value };
-                            AutomationProperties.SetName(text, label);
-                            inputs.Add(text);
-                            _authGroup.Items.Add(ToolUI.ControlCard(label, text));
-                            if (inputs.Count - 1 == firstEmpty) FocusWhenLoaded(text);
-                            answers[field.SubmissionKey] = () => text.Text;
-                            break;
-                    }
-                }
-
-                SettingsCard? submitCard = null;
-                var submitting = false;
-                async Task SubmitAsync()
-                {
-                    if (submitting || _page._client is not { } client) return;
-                    submitting = true;
-                    submitCard!.IsEnabled = false;
-                    submitCard.IsBusy = true;
-                    foreach (var input in inputs) input.IsEnabled = false;
-                    try
-                    {
-                        var values = answers.Select(pair => new OpenConnectFormValue(pair.Key, pair.Value())).ToArray();
-                        await Task.Run(() => client.SubmitOpenConnectAuthFormResponse(_tag, challenge.ID, values));
-                        if (client != _page._client || _activeChallengeId != challenge.ID) return;
-                        _authGroup.Items.Clear();
-                        _authGroup.Items.Add(VerifyingCard());
-                    }
-                    catch (Exception error)
-                    {
-                        submitting = false;
-                        submitCard.IsBusy = false;
-                        submitCard.IsEnabled = true;
-                        foreach (var input in inputs) input.IsEnabled = true;
-                        if (client == _page._client) _page.ShowError(error.Message);
-                    }
-                }
-
-                foreach (var input in inputs)
-                {
-                    if (input is TextBox or PasswordBox)
-                    {
-                        input.KeyDown += async (_, args) =>
-                        {
-                            if (args.Key == VirtualKey.Enter)
-                            {
-                                args.Handled = true;
-                                await SubmitAsync();
-                            }
-                        };
-                    }
-                }
-
-                submitCard = ToolUI.ActionCard(challenge.Form.Fields.Length == 0 ? "Continue" : "Submit", onClick: async () => await SubmitAsync());
-                _authGroup.Items.Add(submitCard);
-                return;
-            }
-
-            _authGroup.Items.Add(VerifyingCard());
+            _authGroup.IsEnabled = true;
+            if (endpoint.HasAuthChallenge) BuildChallenge(endpoint);
+            View.Visibility = _authGroup.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public override void Dispose() => _page.OpenConnectUpdated -= Refresh;
+        private void BuildChallenge(VPNEndpointStatus endpoint)
+        {
+            var challenge = endpoint.AuthChallenge;
+            if (challenge.Banner.Length > 0) _authGroup.Items.Add(MessageCard(challenge.Banner, secondary: true));
+            if (challenge.Message.Length > 0) _authGroup.Items.Add(MessageCard(challenge.Message));
+            if (challenge.Username.Length > 0) _authGroup.Items.Add(ToolUI.KeyValueCard("Username", challenge.Username));
+            if (challenge.Deadline > 0) _authGroup.Items.Add(MessageCard(FormatDeadline(challenge.Deadline), secondary: true));
+            if (challenge.HasForm)
+                BuildForm(challenge);
+            else if (challenge.HasBrowser)
+                BuildBrowserAction(endpoint);
+            else if (challenge.HasLinks)
+            {
+                foreach (var link in challenge.Links.URLs) BuildLink(link);
+                if (challenge.Links.CanRequestDeviceCode) BuildDeviceCodeAction(challenge.Target);
+            }
+        }
+
+        private static string FormatDeadline(long deadline) =>
+            $"Expires {DateTimeOffset.FromUnixTimeSeconds(deadline).ToLocalTime():G}";
+
+        private void BuildLink(VPNAuthURL link)
+        {
+            if (link.Code.Length > 0)
+            {
+                var code = ToolUI.KeyValueCard("Code", link.Code, mono: true, glyph: AppIcons.Key);
+                code.TrailingContent = ToolUI.CopyButton(link.Code, "Copy Code");
+                _authGroup.Items.Add(code);
+            }
+
+            var card = link.Local && !_page._local
+                ? new SettingsCard { Header = "Auth URL", Glyph = AppIcons.Link }
+                : ToolUI.ActionCard(link.Code.Length > 0 ? "Open verification page" : "Open auth URL", AppIcons.Open, onClick: async () =>
+                {
+                    try { await OpenUrlAsync(link.URL); }
+                    catch (Exception error) { _page.ShowError(error.Message); }
+                });
+            if (link.Local) card.Description = "Open the sign-in page on the device running sing-box.";
+            if (link.Deadline > 0)
+            {
+                var expires = FormatDeadline(link.Deadline);
+                card.Description = link.Local ? $"{card.Description}\n{expires}" : expires;
+            }
+            card.TrailingContent = ToolUI.CopyButton(link.URL, "Copy Auth URL");
+            _authGroup.Items.Add(card);
+            if (link.Local) return;
+
+            var qr = new SettingsCard { HorizontalContentAlignment = HorizontalAlignment.Center };
+            _authGroup.Items.Add(qr);
+            _ = ShowQrAsync(qr, link.URL);
+        }
+
+        private async Task ShowQrAsync(SettingsCard card, string url)
+        {
+            try
+            {
+                var image = new Image { Width = 300, Height = 300 };
+                card.Content = await ProfileShare.CreateQrImageAsync(image, url);
+            }
+            catch (Exception error)
+            {
+                if (_challenge == null || !_authGroup.Items.Remove(card)) return;
+                _page.ShowError(error.Message);
+            }
+        }
+
+        private void BuildDeviceCodeAction(VPNAuthTarget target)
+        {
+            var request = ToolUI.ActionCard("Get device code", AppIcons.QrCode);
+            request.Click += async (_, _) =>
+            {
+                if (_page._client is not { } client) return;
+                request.IsBusy = true;
+                request.IsEnabled = false;
+                try { await Task.Run(() => client.RequestVPNDeviceCode(target)); }
+                catch (Exception error)
+                {
+                    if (_challenge?.Target == target) _page.ShowError(error.Message);
+                }
+                finally
+                {
+                    request.IsBusy = false;
+                    request.IsEnabled = true;
+                }
+            };
+            _authGroup.Items.Add(request);
+        }
+
+        private async Task RespondAsync(VPNAuthChallenge challenge, SettingsCard action, Action<CommandClient> send)
+        {
+            if (!_authGroup.IsEnabled || _page._client is not { } client) return;
+            var label = action.Header;
+            action.Header = "Verifying";
+            action.IsBusy = true;
+            _authGroup.IsEnabled = false;
+            try { await Task.Run(() => send(client)); }
+            catch (Exception error)
+            {
+                if (client != _page._client || _challenge?.Target != challenge.Target) return;
+                action.Header = label;
+                action.IsBusy = false;
+                _authGroup.IsEnabled = true;
+                _page.ShowError(error.Message);
+            }
+        }
+
+        private void BuildBrowserAction(VPNEndpointStatus endpoint)
+        {
+            var signIn = ToolUI.ActionCard("Continue");
+            signIn.Click += async (_, _) =>
+            {
+                signIn.IsEnabled = false;
+                try
+                {
+                    if (await _page.SignInAsync(endpoint) is not { } result) return;
+                    var challenge = endpoint.AuthChallenge;
+                    await RespondAsync(challenge, signIn, client => client.SubmitVPNBrowserResponse(challenge.Target, result));
+                }
+                catch (Exception error) { _page.ShowError(error.Message); }
+                finally { signIn.IsEnabled = true; }
+            };
+            _authGroup.Items.Add(signIn);
+        }
+
+        private void BuildForm(VPNAuthChallenge challenge)
+        {
+            var fields = challenge.Form.Fields;
+            var submit = ToolUI.ActionCard(fields.Length == 0 ? "Continue" : "Submit");
+            var answers = new List<Func<VPNFormValue>>();
+
+            var focused = false;
+            foreach (var field in fields)
+            {
+                var (input, read) = FormControl(field);
+                AutomationProperties.SetName(input, field.Label);
+                _authGroup.Items.Add(ToolUI.ControlCard(field.Label, input));
+                answers.Add(() => new VPNFormValue(field.SubmissionKey, read()));
+                if (input is ComboBox) continue;
+                if (!focused && field.Value.Length == 0)
+                {
+                    FocusWhenLoaded(input);
+                    focused = true;
+                }
+                input.KeyDown += async (_, args) =>
+                {
+                    if (args.Key != VirtualKey.Enter) return;
+                    args.Handled = true;
+                    await SubmitAsync();
+                };
+            }
+
+            Task SubmitAsync()
+            {
+                var values = answers.Select(read => read()).ToArray();
+                return RespondAsync(challenge, submit, client => client.SubmitVPNFormResponse(challenge.Target, values));
+            }
+
+            submit.Click += async (_, _) => await SubmitAsync();
+            _authGroup.Items.Add(submit);
+        }
+
+        private static (Control Input, Func<string> Read) FormControl(VPNAuthFormField field)
+        {
+            switch (field.Kind)
+            {
+                case "select":
+                    var choices = new ComboBox
+                    {
+                        Style = AppTheme.Style("SettingsComboBoxStyle"),
+                        ItemsSource = field.Options.Select(o => o.Label).ToArray(),
+                        SelectedIndex = Array.FindIndex(field.Options, option => option.Value == field.Value),
+                        Width = 240,
+                    };
+                    return (choices, () => field.Options[choices.SelectedIndex].Value);
+                case "password":
+                    var password = new PasswordBox { Style = AppTheme.Style("SettingsPasswordBoxStyle"), Password = field.Value };
+                    return (password, () => password.Password);
+                default:
+                    var text = new TextBox { Style = AppTheme.Style("SettingsTextBoxStyle"), Text = field.Value };
+                    return (text, () => text.Text);
+            }
+        }
+
+        public void Dispose() => _challenge = null;
     }
 }

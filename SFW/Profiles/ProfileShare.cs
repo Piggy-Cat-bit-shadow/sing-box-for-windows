@@ -20,8 +20,7 @@ internal static class ProfileShare
     public static async Task ShowLinkAsync(XamlRoot root, string link, string title = "QR code")
     {
         var image = new Image { Width = 300, Height = 300, Stretch = Stretch.Uniform };
-        var frame = WrapQrImage(image);
-        Render(image, await Task.Run(() => Generate(link)));
+        var frame = await CreateQrImageAsync(image, link);
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -129,6 +128,12 @@ internal static class ProfileShare
         {
             if (!shown.IsCompleted) DialogQueue.Close(dialog);
         }
+    }
+
+    public static async Task<Border> CreateQrImageAsync(Image image, string link)
+    {
+        Render(image, await Task.Run(() => Generate(link)));
+        return WrapQrImage(image);
     }
 
     private static Border WrapQrImage(Image image) => new()
