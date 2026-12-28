@@ -1053,11 +1053,17 @@
   <data name="NativeCrash" xml:space="preserve">
     <value>Нативный сбой</value>
   </data>
+  <data name="NetBirdAddresses" xml:space="preserve">
+    <value>Адреса NetBird</value>
+  </data>
   <data name="Network" xml:space="preserve">
     <value>Сеть</value>
   </data>
   <data name="NetworkQuality" xml:space="preserve">
     <value>Качество сети</value>
+  </data>
+  <data name="Networks" xml:space="preserve">
+    <value>Сети</value>
   </data>
   <data name="NewProfile" xml:space="preserve">
     <value>Новая конфигурация</value>
@@ -1262,6 +1268,12 @@
   </data>
   <data name="RedoButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>Повторить</value>
+  </data>
+  <data name="RelayServer" xml:space="preserve">
+    <value>Сервер-ретранслятор</value>
+  </data>
+  <data name="RelayedConnection" xml:space="preserve">
+    <value>Соединение через ретранслятор</value>
   </data>
   <data name="ReleasesMenuFlyoutItem.Text" xml:space="preserve">
     <value>Релизы</value>

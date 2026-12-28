@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.UI.Xaml;
 using SagerNet;
 using SFW.Settings;
 
@@ -65,13 +64,6 @@ internal sealed record SshTarget(RemoteServer? Server, string Endpoint, Tailscal
         };
         preferences.WriteJson(SettingsKey, writer => options.WriteTo(writer));
         OptionsSaved?.Invoke();
-    }
-
-    public async Task<SshTarget?> PromptAsync(XamlRoot root, Preferences preferences)
-    {
-        var dialog = new SshOptionsDialog(this, preferences) { XamlRoot = root };
-        await DialogQueue.ShowAsync(dialog);
-        return dialog.ResultTarget;
     }
 
     public CommandClient CreateClient()

@@ -61,7 +61,11 @@ internal sealed class ProfileController
         if (profile.CanRefresh)
         {
             var link = Libbox.GenerateRemoteProfileImportLink(profile.Name, profile.RemoteUrl!);
-            AddItem(items, L.Get("URLAsQRCode"), AppIcons.QrCode, L.Get("CouldntShowQRCode"), () => ProfileShare.ShowLinkAsync(_window.Content.XamlRoot, link));
+            AddItem(items, L.Get("URLAsQRCode"), AppIcons.QrCode, L.Get("CouldntShowQRCode"), async () =>
+            {
+                var dialog = await ProfileShare.CreateLinkDialogAsync(link);
+                await DialogQueue.ShowAsync(dialog, _window.Content.XamlRoot);
+            });
         }
         AddItem(items, L.Get("QRSCode"), AppIcons.QrCode, L.Get("CouldntShowQRSCode"), async () =>
             await ProfileShare.ShowFileAsync(_window.Content.XamlRoot, FileName(profile) + ".bpf", await EncodeAsync(profile)));

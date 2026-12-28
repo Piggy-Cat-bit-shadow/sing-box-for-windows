@@ -17,13 +17,12 @@ internal static class ProfileShare
 {
     private static readonly Uri QrsInfoUri = new("https://github.com/qifi-dev/qrs");
 
-    public static async Task ShowLinkAsync(XamlRoot root, string link, string? title = null, bool showAddress = false)
+    public static async Task<ContentDialog> CreateLinkDialogAsync(string link, string? title = null, bool showAddress = false)
     {
         var image = new Image { Width = 300, Height = 300, Stretch = Stretch.Uniform };
         var frame = await CreateQrImageAsync(image, link);
         var dialog = new ContentDialog
         {
-            XamlRoot = root,
             Title = title ?? L.Get("QRCode"),
             CloseButtonText = L.Get("Close"),
         };
@@ -49,7 +48,7 @@ internal static class ProfileShare
             image.Width = side;
             image.Height = side;
         });
-        await DialogQueue.ShowAsync(dialog);
+        return dialog;
     }
 
     public static async Task ShowFileAsync(XamlRoot root, string fileName, byte[] data)

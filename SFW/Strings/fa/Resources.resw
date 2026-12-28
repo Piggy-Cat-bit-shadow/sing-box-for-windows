@@ -1053,11 +1053,17 @@
   <data name="NativeCrash" xml:space="preserve">
     <value>خرابی بومی</value>
   </data>
+  <data name="NetBirdAddresses" xml:space="preserve">
+    <value>آدرس‌های NetBird</value>
+  </data>
   <data name="Network" xml:space="preserve">
     <value>شبکه</value>
   </data>
   <data name="NetworkQuality" xml:space="preserve">
     <value>کیفیت شبکه</value>
+  </data>
+  <data name="Networks" xml:space="preserve">
+    <value>شبکه‌ها</value>
   </data>
   <data name="NewProfile" xml:space="preserve">
     <value>پیکربندی جدید</value>
@@ -1262,6 +1268,12 @@
   </data>
   <data name="RedoButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>انجام دوباره</value>
+  </data>
+  <data name="RelayServer" xml:space="preserve">
+    <value>سرور رله</value>
+  </data>
+  <data name="RelayedConnection" xml:space="preserve">
+    <value>اتصال رله‌شده</value>
   </data>
   <data name="ReleasesMenuFlyoutItem.Text" xml:space="preserve">
     <value>Releases</value>

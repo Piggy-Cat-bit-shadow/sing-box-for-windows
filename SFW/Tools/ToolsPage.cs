@@ -48,14 +48,14 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
     private VPNEndpointStatus[] _vpnEndpoints = [];
     private USBIPServerStatus[] _usbServers = [];
 
-    private event Action? TailscaleUpdated;
+    internal event Action? TailscaleUpdated;
     private event Action? VpnUpdated;
     private event Action? UsbUpdated;
     private event Action? LocalUsbChanged;
     private event Action? ClientUpdated;
     private event Action? TaildropSendsUpdated;
 
-    public TailscaleEndpointStatus[] SshEndpoints { get; private set; } = [];
+    public TailscaleEndpointStatus[] RunningTailscaleEndpoints { get; private set; } = [];
     public event Action<string, TailscalePeer>? SshRequested;
     public event Action<string, TailscalePeer>? QuickConnectRequested;
     public event Action<int>? BadgeChanged;
@@ -254,7 +254,7 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
         _tailscaleEndpoints = [];
         _vpnEndpoints = [];
         _usbServers = [];
-        SshEndpoints = [];
+        RunningTailscaleEndpoints = [];
         TaildropSendsUpdated?.Invoke();
         TaildropDownloadsUpdated?.Invoke();
         _taildrop.Update(null);
@@ -285,6 +285,7 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
 
     internal void ConnectViaSsh(string endpointTag, TailscalePeer peer)
     {
+        if (FindTailscaleEndpoint(endpointTag) is not { BackendState: "Running" }) return;
         if (SshTarget.Remembered(_preferences, peer))
             QuickConnectRequested?.Invoke(endpointTag, peer);
         else
@@ -374,6 +375,7 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
             e => _tailscaleEndpoints.Length == 1 || e.EndpointTag.Length == 0 ? "Tailscale" : $"Tailscale: {e.EndpointTag}",
             e =>
             {
+                if (e.BackendState == "Stopped") return ToolUI.ValueText(e.StateText);
                 if (HasFailedTaildropSends(e.EndpointTag))
                     return ToolUI.BadgePill("!", StatusTone.Bad);
                 if (_status?.SupportsTaildrop == true && e.UnreadFileCount > 0)
@@ -389,8 +391,8 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
             _vpnEndpoints,
             e => e.EndpointTag,
             VpnTitle,
-            _ => null,
-            e => Push(new VpnEndpointPage(this, e)));
+            e => e.EndpointType == "netbird" && e.State == "suspended" ? ToolUI.ValueText(e.StateText) : null,
+            e => Push(e.EndpointType == "netbird" ? new NetBirdEndpointPage(this, e) : new VpnEndpointPage(this, e)));
 
         foreach (var key in _endpointRows.Keys.Where(k => !active.Contains(k)).ToArray())
         {
@@ -432,6 +434,7 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
     private void BuildTailscaleContextMenu(TailscaleEndpointStatus endpoint, MenuFlyout flyout)
     {
         flyout.Items.Clear();
+        if (endpoint.BackendState != "Running") return;
         var sshPeers = endpoint.UserGroups
             .SelectMany(group => group.Peers)
             .Where(peer => peer.Online && peer.SSHHostKeys.Length > 0 && peer.TailscaleIPs.Length > 0 &&
@@ -559,12 +562,12 @@ internal sealed partial class ToolsPage : UserControl, IDisposable
         private void UpdateTailscale(TailscaleEndpointStatus[] endpoints)
         {
             _page._tailscaleEndpoints = endpoints;
-            _page.SshEndpoints = endpoints;
-            _page._taildrop.Update(SupportsTaildrop ? endpoints : []);
+            _page.RunningTailscaleEndpoints = endpoints.Where(e => e.BackendState == "Running").ToArray();
+            _page._taildrop.Update(SupportsTaildrop ? _page.RunningTailscaleEndpoints : []);
             _page.SyncRootEndpoints();
             _page.TailscaleUpdated?.Invoke();
             if (SupportsTaildrop) _page.TryOpenInbox();
-            _page._taildropUnread = SupportsTaildrop ? endpoints.Sum(s => s.UnreadFileCount) : 0;
+            _page._taildropUnread = SupportsTaildrop ? _page.RunningTailscaleEndpoints.Sum(s => s.UnreadFileCount) : 0;
             _page.RefreshBadge();
         }
 

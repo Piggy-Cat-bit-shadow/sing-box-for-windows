@@ -1,19 +1,14 @@
-using Microsoft.UI;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using SagerNet;
 using SFW.Profiles;
 using SFW.Settings;
 using SFW.Terminal;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Foundation;
 using Windows.Storage;
 using Ellipse = Microsoft.UI.Xaml.Shapes.Ellipse;
-using Polyline = Microsoft.UI.Xaml.Shapes.Polyline;
 
 namespace SFW.Tools;
 
@@ -27,11 +22,31 @@ internal sealed partial class ToolsPage
         _ => StatusTone.Neutral,
     };
 
-    private TailscaleEndpointStatus? FindTailscaleEndpoint(string tag)
+    internal TailscaleEndpointStatus? FindTailscaleEndpoint(string tag)
     {
         foreach (var endpoint in _tailscaleEndpoints)
             if (endpoint.EndpointTag == tag) return endpoint;
         return null;
+    }
+
+    internal async Task<bool> ShowTailscaleDialogAsync(string tag, ContentDialog dialog, Func<TailscaleEndpointStatus, bool> isCurrent)
+    {
+        if (FindTailscaleEndpoint(tag) is not { } endpoint || !isCurrent(endpoint)) return false;
+        var current = true;
+        void Update()
+        {
+            if (FindTailscaleEndpoint(tag) is { } status && isCurrent(status)) return;
+            current = false;
+            DialogQueue.Close(dialog);
+        }
+
+        TailscaleUpdated += Update;
+        try
+        {
+            await ShowSessionDialogAsync(dialog);
+            return current;
+        }
+        finally { TailscaleUpdated -= Update; }
     }
 
     private sealed class TailscaleEndpointPage : ToolSubView
@@ -96,7 +111,7 @@ internal sealed partial class ToolsPage
             _statusGroup.Items.Add(_exitNodeCard);
 
             _taildropCard = ToolUI.NavigationCard("Taildrop", AppIcons.ArrowSwap, content: _taildropAccessory,
-                onClick: () => _page.Push(new TaildropInboxPage(_page, _tag)));
+                onClick: () => _page.OpenTaildropPage(_tag));
             _taildropCard.Visibility = Visibility.Collapsed;
             _statusGroup.Items.Add(_taildropCard);
 
@@ -111,8 +126,13 @@ internal sealed partial class ToolsPage
 
             _authQrCard = ToolUI.ActionCard(L.Get("ShowAuthURLQRCode"), AppIcons.QrCode, onClick: async () =>
             {
-                if (_authUrl.Length == 0) return;
-                try { await ProfileShare.ShowLinkAsync(_page.XamlRoot, _authUrl, L.Get("AuthURL"), showAddress: true); }
+                var url = _authUrl;
+                if (url.Length == 0) return;
+                try
+                {
+                    var dialog = await ProfileShare.CreateLinkDialogAsync(url, L.Get("AuthURL"), showAddress: true);
+                    await _page.ShowTailscaleDialogAsync(_tag, dialog, status => status.BackendState != "Stopped" && status.AuthURL == url);
+                }
                 catch (Exception error) { _page.ShowError(error.Message); }
             });
             _authQrCard.Visibility = Visibility.Collapsed;
@@ -202,7 +222,7 @@ internal sealed partial class ToolsPage
                 _taildropCard.Visibility = Visibility.Collapsed;
             }
 
-            _authUrl = endpoint.AuthURL;
+            _authUrl = endpoint.BackendState == "Stopped" ? "" : endpoint.AuthURL;
             var hasAuthUrl = _authUrl.Length > 0;
             _authUrlCard.Visibility = hasAuthUrl ? Visibility.Visible : Visibility.Collapsed;
             _authQrCard.Visibility = hasAuthUrl ? Visibility.Visible : Visibility.Collapsed;
@@ -266,7 +286,7 @@ internal sealed partial class ToolsPage
         private readonly string _tag;
         private readonly TextBlock _heading;
         private readonly SettingsGroup _group = new();
-        private readonly Dictionary<string, PeerListRow> _rows = [];
+        private readonly Dictionary<string, TailscalePeerRow> _rows = [];
 
         public StackPanel View { get; }
 
@@ -289,7 +309,7 @@ internal sealed partial class ToolsPage
                 var canSend = supportsTaildrop && !isLocal && peer.Online && peer.CanReceiveFiles && endpoint.CanShareFiles;
                 if (!_rows.TryGetValue(peer.StableID, out var row))
                 {
-                    row = new PeerListRow(_page, _tag, peer.StableID);
+                    row = new TailscalePeerRow(_page, _tag, peer.StableID);
                     _rows.Add(peer.StableID, row);
                     _group.Items.Add(row.Card);
                 }
@@ -303,54 +323,22 @@ internal sealed partial class ToolsPage
         }
     }
 
-    private sealed class PeerListRow
+    private sealed class TailscalePeerRow : PeerListRow
     {
         private readonly ToolsPage _page;
         private readonly string _tag;
         private readonly string _stableId;
-        private readonly Ellipse _dot = ToolUI.StatusDot(StatusTone.Neutral);
-        private readonly TextBlock _name = new() { TextTrimming = TextTrimming.CharacterEllipsis };
-        private readonly TextBlock _ip = new() { Style = AppTheme.Style("DetailStyle") };
-        private readonly StackPanel _badges = new() { Orientation = Orientation.Horizontal, Spacing = 4, Visibility = Visibility.Collapsed };
         private TailscalePeer _peer;
         private bool _isLocal;
         private bool _canSend;
         private bool _canSsh;
-        private string _badgeSignature = "";
 
-        public SettingsCard Card { get; }
-
-        public PeerListRow(ToolsPage page, string tag, string stableId)
+        public TailscalePeerRow(ToolsPage page, string tag, string stableId)
         {
             _page = page;
             _tag = tag;
             _stableId = stableId;
-
-            var textStack = new StackPanel
-            {
-                Spacing = 2,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { _name, _ip, _badges },
-            };
-            var content = new Grid
-            {
-                ColumnSpacing = 12,
-                ColumnDefinitions =
-                {
-                    new ColumnDefinition { Width = GridLength.Auto },
-                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                },
-                Children = { _dot, textStack },
-            };
-            Grid.SetColumn(textStack, 1);
-
-            Card = new SettingsCard
-            {
-                Style = AppTheme.Style("SettingsNavigationCardStyle"),
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                AllowDrop = true,
-                Content = content,
-            };
+            Card.AllowDrop = true;
             Card.Click += (_, _) => _page.Push(new TailscalePeerPage(_page, _tag, _stableId, _isLocal));
             Card.ContextRequested += (_, args) =>
             {
@@ -390,23 +378,8 @@ internal sealed partial class ToolsPage
             _isLocal = isLocal;
             _canSend = canSend;
             _canSsh = !isLocal && peer.Online && peer.SSHHostKeys.Length > 0 && peer.TailscaleIPs.Length > 0;
-            _dot.Style = AppTheme.Style(peer.Online ? "GoodDotStyle" : "NeutralDotStyle");
-            var displayName = SshTarget.PeerName(peer);
-            _name.Text = displayName;
-            AutomationProperties.SetName(Card, displayName);
-            var firstIp = peer.TailscaleIPs.FirstOrDefault() ?? "";
-            _ip.Text = firstIp;
-            _ip.Visibility = firstIp.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-            var badges = BuildPeerBadges(peer);
-            var sig = string.Join("|", badges.Select(b => $"{b.Text}:{(int)b.Tone}"));
-            if (sig != _badgeSignature)
-            {
-                _badgeSignature = sig;
-                _badges.Children.Clear();
-                foreach (var (text, tone) in badges) _badges.Children.Add(ToolUI.BadgePill(text, tone));
-                _badges.Visibility = badges.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
+            Update(SshTarget.PeerName(peer), peer.TailscaleIPs.FirstOrDefault() ?? "",
+                peer.Online ? "GoodDotStyle" : "NeutralDotStyle", BuildPeerBadges(peer));
         }
 
         private static List<(string Text, StatusTone Tone)> BuildPeerBadges(TailscalePeer peer)
@@ -451,12 +424,7 @@ internal sealed partial class ToolsPage
         private readonly SettingsGroup _sshGroup = new() { Margin = new Thickness(0, 16, 0, 0) };
         private readonly SettingsCard _editSshCard;
 
-        private readonly StackPanel _pingSection = new();
-        private readonly PingResults _pingResults = new();
-        private readonly Button _pingButton;
-        private readonly FontIcon _pingButtonIcon = AppIcons.Create(AppIcons.Play, 14);
-        private PingSession? _ping;
-
+        private readonly PingSection _pingSection;
         private readonly StackPanel _taildropSection = new();
         private TailscalePeer _peer;
         private string _addressesSignature = "";
@@ -482,38 +450,9 @@ internal sealed partial class ToolsPage
             _root.Children.Add(_addressesHeading);
             _root.Children.Add(_addressesGroup);
 
-            _pingButton = new Button
-            {
-                Style = AppTheme.Style("SettingsIconButtonStyle"),
-                Content = _pingButtonIcon,
-            };
-            AutomationProperties.SetName(_pingButton, L.Get("Ping"));
-            ToolTipService.SetToolTip(_pingButton, L.Get("Ping"));
-            _pingButton.Click += (_, _) => TogglePing();
-            var pingHeader = new Grid
-            {
-                Margin = new Thickness(1, 20, 0, 6),
-                ColumnDefinitions =
-                {
-                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                    new ColumnDefinition { Width = GridLength.Auto },
-                },
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = L.Get("Ping"),
-                        Style = AppTheme.Style("BodyStrongTextBlockStyle"),
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
-                    _pingButton,
-                },
-            };
-            Grid.SetColumn(_pingButton, 1);
-            _pingSection.Visibility = Visibility.Collapsed;
-            _pingSection.Children.Add(pingHeader);
-            _pingSection.Children.Add(_pingResults.View);
-            _root.Children.Add(_pingSection);
+            _pingSection = new PingSection(page, (client, results, failed) =>
+                new TailscalePing(client, _tag, _peer.TailscaleIPs[0], results.Update, failed));
+            _root.Children.Add(_pingSection.View);
 
             BuildTaildropZone();
             _taildropSection.Visibility = Visibility.Collapsed;
@@ -534,13 +473,6 @@ internal sealed partial class ToolsPage
             SshTarget.OptionsSaved += Refresh;
             Refresh();
         }
-
-        private static SettingsCard AddressCard(string address, string label) => new()
-        {
-            Header = address,
-            Description = label,
-            Content = ToolUI.CopyButton(address, L.Format("CopyField", label)),
-        };
 
         private void BuildTaildropZone()
         {
@@ -594,8 +526,7 @@ internal sealed partial class ToolsPage
 
         private void Refresh()
         {
-            var endpoint = _page.FindTailscaleEndpoint(_tag);
-            if (endpoint is not { } ep)
+            if (_page.FindTailscaleEndpoint(_tag) is not { BackendState: "Running" } ep)
             {
                 _page.PopIfCurrent(this);
                 return;
@@ -603,7 +534,7 @@ internal sealed partial class ToolsPage
             TailscalePeer? found = null;
             if (_isSelf)
             {
-                if (ep.BackendState == "Running" && ep.HasLocalPeer) found = ep.LocalPeer;
+                if (ep.HasLocalPeer) found = ep.LocalPeer;
             }
             else
             {
@@ -635,15 +566,14 @@ internal sealed partial class ToolsPage
             UpdateNetworkSection(ep);
             UpdateAddressesSection(peer);
 
-            var canPing = !_isSelf && peer.Online && peer.TailscaleIPs.Length > 0;
-            _pingSection.Visibility = canPing ? Visibility.Visible : Visibility.Collapsed;
-            if (!canPing && _ping != null) StopPing();
+            var interactive = !_isSelf && peer.Online;
+            _pingSection.SetVisible(interactive && peer.TailscaleIPs.Length > 0);
 
-            var canTaildrop = !_isSelf && peer.Online && peer.CanReceiveFiles && ep.CanShareFiles &&
+            var canTaildrop = interactive && peer.CanReceiveFiles && ep.CanShareFiles &&
                 _page._status?.SupportsTaildrop == true;
             _taildropSection.Visibility = canTaildrop ? Visibility.Visible : Visibility.Collapsed;
 
-            UpdateDetailsSection(peer);
+            UpdateDetailsSection(peer, interactive);
         }
 
         private void UpdateNetworkSection(TailscaleEndpointStatus ep)
@@ -726,10 +656,10 @@ internal sealed partial class ToolsPage
                 _addressesGroup.Items.Add(AddressCard(ip, ip.Contains(':') ? "IPv6" : "IPv4"));
         }
 
-        private void UpdateDetailsSection(TailscalePeer peer)
+        private void UpdateDetailsSection(TailscalePeer peer, bool interactive)
         {
             var hasSsh = peer.SSHHostKeys.Length > 0;
-            var canConnect = hasSsh && !_isSelf && peer.Online && peer.TailscaleIPs.Length > 0;
+            var canConnect = hasSsh && interactive && peer.TailscaleIPs.Length > 0;
             _sshGroup.Visibility = canConnect ? Visibility.Visible : Visibility.Collapsed;
             _editSshCard.Visibility = canConnect && SshTarget.Remembered(_page._preferences, peer)
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -759,268 +689,13 @@ internal sealed partial class ToolsPage
                 _detailsGroup.Items.Add(ToolUI.KeyValueCard("SSH", L.Get("Available")));
         }
 
-        private void TogglePing()
-        {
-            if (_ping != null)
-            {
-                StopPing();
-                return;
-            }
-            if (_page._client is not { } client || _peer.TailscaleIPs.Length == 0) return;
-            _pingResults.Start();
-            _pingButtonIcon.Glyph = AppIcons.Stop;
-            ToolTipService.SetToolTip(_pingButton, L.Get("Stop"));
-            _ping = new PingSession(client, _tag, _peer.TailscaleIPs[0], _pingResults.Update, error =>
-            {
-                StopPing();
-                _page.ShowError(error);
-            });
-            _page._activities.Add(_ping);
-        }
-
-        private void StopPing()
-        {
-            if (_ping == null) return;
-            _page._activities.Remove(_ping);
-            _ping.Dispose();
-            _ping = null;
-            _pingResults.Stop();
-            _pingButtonIcon.Glyph = AppIcons.Play;
-            ToolTipService.SetToolTip(_pingButton, L.Get("Ping"));
-        }
-
-        public override void OnNavigatedFrom() => StopPing();
+        public override void OnNavigatedFrom() => _pingSection.Stop();
 
         public override void Dispose()
         {
-            StopPing();
+            _pingSection.Stop();
             _page.TailscaleUpdated -= Refresh;
             SshTarget.OptionsSaved -= Refresh;
-        }
-    }
-
-    private sealed class PingResults
-    {
-        private readonly FontIcon _icon = AppIcons.Create(AppIcons.Link, 14);
-        private readonly TextBlock _connection = new() { FontWeight = FontWeights.SemiBold };
-        private readonly TextBlock _latency = new() { FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        private readonly TextBlock _routeTitle = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-        private readonly TextBlock _routeValue = new()
-        {
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            Style = AppTheme.Style("NeutralTextStyle"),
-            TextAlignment = TextAlignment.Right,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        private readonly TextBlock _message = new()
-        {
-            Text = L.Get("NoData"),
-            Style = AppTheme.Style("NeutralTextStyle"),
-            TextWrapping = TextWrapping.Wrap,
-        };
-        private readonly SettingsCard _summaryCard;
-        private readonly SettingsCard _routeCard;
-        private readonly SettingsCard _sparklineCard;
-        private readonly SettingsCard _messageCard;
-        private readonly PingSparkline _sparkline = new();
-        private readonly List<double> _latencyHistory = [];
-
-        public SettingsGroup View { get; }
-
-        public PingResults()
-        {
-            var connection = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { _icon, _connection },
-            };
-            _summaryCard = ResultCard(connection, _latency, GridLength.Auto);
-            _routeCard = ResultCard(_routeTitle, _routeValue, new GridLength(3, GridUnitType.Star));
-            _sparklineCard = new SettingsCard
-            {
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = _sparkline.View,
-                Visibility = Visibility.Collapsed,
-            };
-            _messageCard = new SettingsCard
-            {
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Content = _message,
-            };
-            View = new SettingsGroup { Items = { _summaryCard, _routeCard, _sparklineCard, _messageCard } };
-        }
-
-        private static SettingsCard ResultCard(UIElement label, TextBlock value, GridLength valueWidth)
-        {
-            Grid.SetColumn(value, 1);
-            return new SettingsCard
-            {
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Visibility = Visibility.Collapsed,
-                Content = new Grid
-                {
-                    ColumnSpacing = 16,
-                    ColumnDefinitions =
-                    {
-                        new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) },
-                        new ColumnDefinition { Width = valueWidth },
-                    },
-                    Children = { label, value },
-                },
-            };
-        }
-
-        public void Start()
-        {
-            _latencyHistory.Clear();
-            _summaryCard.Visibility = Visibility.Collapsed;
-            _routeCard.Visibility = Visibility.Collapsed;
-            _message.Text = L.Get("Connecting");
-            _message.Style = AppTheme.Style("NeutralTextStyle");
-            _messageCard.IsBusy = true;
-            _messageCard.Visibility = Visibility.Visible;
-        }
-
-        public void Stop()
-        {
-            _sparklineCard.Visibility = Visibility.Collapsed;
-            if (_messageCard.IsBusy)
-            {
-                _messageCard.IsBusy = false;
-                _message.Text = L.Get("NoData");
-            }
-        }
-
-        public void Update(TailscalePingResult result)
-        {
-            _messageCard.IsBusy = false;
-            if (!string.IsNullOrEmpty(result.Error))
-            {
-                _message.Text = result.Error;
-                _message.Style = AppTheme.Style("BadTextStyle");
-                _messageCard.Visibility = Visibility.Visible;
-                return;
-            }
-            _messageCard.Visibility = Visibility.Collapsed;
-
-            var (label, tone, glyph, routeTitle, routeValue) = result.IsDirect
-                ? (L.Get("DirectConnection"), StatusTone.Good, AppIcons.Link, L.Get("Endpoint"), result.Endpoint)
-                : result.PeerRelay.Length > 0
-                    ? (L.Get("PeerRelayConnection"), StatusTone.Accent, AppIcons.ArrowRouting, L.Get("PeerRelay"), result.PeerRelay)
-                    : (L.Get("DERPRelayedConnection"), StatusTone.Caution, AppIcons.ArrowRouting, L.Get("DERPRegion"), result.DERPRegionCode);
-            _icon.Glyph = glyph;
-            _icon.Style = AppTheme.Style($"{tone}IconStyle");
-            _connection.Text = label;
-            _connection.Style = AppTheme.Style($"{tone}TextStyle");
-            _latency.Text = $"{(int)result.LatencyMs} ms";
-            _summaryCard.Visibility = Visibility.Visible;
-            _routeTitle.Text = routeTitle;
-            _routeValue.Text = routeValue;
-            _routeCard.Visibility = routeValue.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-            _latencyHistory.Add(result.LatencyMs);
-            if (_latencyHistory.Count > 30) _latencyHistory.RemoveAt(0);
-            if (_latencyHistory.Count > 1)
-            {
-                _sparkline.Update(_latencyHistory, AppTheme.Style(result.IsDirect ? "GoodLineStyle" : "AccentLineStyle"));
-                _sparklineCard.Visibility = Visibility.Visible;
-            }
-        }
-    }
-
-    private sealed class PingSparkline
-    {
-        private const double ChartHeight = 80;
-        private readonly Canvas _canvas = new() { Height = ChartHeight };
-        private readonly Polyline _polyline = new() { StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round };
-        private readonly TextBlock _tickTop = TickLabel();
-        private readonly TextBlock _tickHigh = TickLabel();
-        private readonly TextBlock _tickLow = TickLabel();
-        private readonly TextBlock _tickBottom = TickLabel("0ms");
-        private double[] _samples = [];
-        private double _maxMs = 1;
-
-        public Grid View { get; }
-
-        public PingSparkline()
-        {
-            _canvas.Children.Add(_polyline);
-            _canvas.SizeChanged += (_, args) => LayoutPoints(args.NewSize.Width);
-            _canvas.Loaded += (_, _) => LayoutPoints(_canvas.ActualWidth);
-
-            var scale = new Grid
-            {
-                Height = ChartHeight,
-                Width = 48,
-                RowDefinitions =
-                {
-                    new RowDefinition { Height = GridLength.Auto },
-                    new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
-                    new RowDefinition { Height = GridLength.Auto },
-                    new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
-                    new RowDefinition { Height = GridLength.Auto },
-                    new RowDefinition { Height = new GridLength(1, GridUnitType.Star) },
-                    new RowDefinition { Height = GridLength.Auto },
-                },
-            };
-            Grid.SetRow(_tickTop, 0);
-            Grid.SetRow(_tickHigh, 2);
-            Grid.SetRow(_tickLow, 4);
-            Grid.SetRow(_tickBottom, 6);
-            scale.Children.Add(_tickTop);
-            scale.Children.Add(_tickHigh);
-            scale.Children.Add(_tickLow);
-            scale.Children.Add(_tickBottom);
-
-            View = new Grid
-            {
-                Margin = new Thickness(0, 4, 0, 4),
-                ColumnSpacing = 8,
-                ColumnDefinitions =
-                {
-                    new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                    new ColumnDefinition { Width = GridLength.Auto },
-                },
-                Children = { _canvas, scale },
-            };
-            Grid.SetColumn(scale, 1);
-        }
-
-        private static TextBlock TickLabel(string text = "") => new()
-        {
-            Text = text,
-            FontSize = 11,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Style = AppTheme.Style("NeutralTextStyle"),
-        };
-
-        public void Update(List<double> samples, Style? lineStyle)
-        {
-            _samples = [.. samples];
-            _maxMs = Math.Max((int)Math.Ceiling(_samples.Max() * 1.2), 1);
-            var max = (int)_maxMs;
-            _tickTop.Text = $"{max}ms";
-            _tickHigh.Text = $"{max * 2 / 3}ms";
-            _tickLow.Text = $"{max / 3}ms";
-            _polyline.Style = lineStyle;
-            LayoutPoints(_canvas.ActualWidth);
-        }
-
-        private void LayoutPoints(double width)
-        {
-            if (width <= 2 || _samples.Length < 2) return;
-            var points = new PointCollection();
-            var step = width / (_samples.Length - 1);
-            for (var i = 0; i < _samples.Length; i++)
-            {
-                var y = ChartHeight - 4 - Math.Clamp(_samples[i] / _maxMs, 0, 1) * (ChartHeight - 8);
-                points.Add(new Point(i * step, y));
-            }
-            _polyline.Points = points;
         }
     }
 
@@ -1068,16 +743,7 @@ internal sealed partial class ToolsPage
 
             _group.Items.Clear();
 
-            var disabledCard = new SettingsCard
-            {
-                IsClickEnabled = true,
-                Header = L.Get("Disabled"),
-                Content = activeId.Length == 0
-                    ? AppIcons.Create(AppIcons.Checkmark, 14, AppTheme.Style("AccentIconStyle"))
-                    : null,
-            };
-            disabledCard.Click += (_, _) => Select("");
-            _group.Items.Add(disabledCard);
+            _group.Items.Add(ExitNodeCard(L.Get("Disabled"), activeId.Length == 0, () => Select("")));
 
             foreach (var peer in candidates)
             {
@@ -1088,49 +754,8 @@ internal sealed partial class ToolsPage
                     !peer.DNSName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                     !peer.TailscaleIPs.Any(ip => ip.Contains(query, StringComparison.OrdinalIgnoreCase)))
                     continue;
-                var isSelected = peer.StableID == activeId;
-                var firstIp = peer.TailscaleIPs.FirstOrDefault() ?? "";
-                var rowBody = new Grid
-                {
-                    ColumnSpacing = 12,
-                    ColumnDefinitions =
-                    {
-                        new ColumnDefinition { Width = GridLength.Auto },
-                        new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-                        new ColumnDefinition { Width = GridLength.Auto },
-                    },
-                    Children =
-                    {
-                        ToolUI.StatusDot(peer.Online ? StatusTone.Good : StatusTone.Neutral),
-                    },
-                };
-                var textStack = new StackPanel
-                {
-                    Spacing = 2,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Children = { new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis } },
-                };
-                if (firstIp.Length > 0)
-                    textStack.Children.Add(new TextBlock { Text = firstIp, Style = AppTheme.Style("DetailStyle") });
-                Grid.SetColumn(textStack, 1);
-                rowBody.Children.Add(textStack);
-                if (isSelected)
-                {
-                    var check = AppIcons.Create(AppIcons.Checkmark, 14, AppTheme.Style("AccentIconStyle"));
-                    check.VerticalAlignment = VerticalAlignment.Center;
-                    Grid.SetColumn(check, 2);
-                    rowBody.Children.Add(check);
-                }
-                var targetId = peer.StableID;
-                var card = new SettingsCard
-                {
-                    IsClickEnabled = true,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Content = rowBody,
-                };
-                AutomationProperties.SetName(card, name);
-                card.Click += (_, _) => Select(targetId);
-                _group.Items.Add(card);
+                _group.Items.Add(ExitNodeCard(name, peer.StableID == activeId, () => Select(peer.StableID),
+                    peer.TailscaleIPs.FirstOrDefault(), peer.Online ? "GoodDotStyle" : "NeutralDotStyle"));
             }
         }
 
@@ -1153,12 +778,12 @@ internal sealed partial class ToolsPage
         public override void Dispose() => _page.TailscaleUpdated -= Refresh;
     }
 
-    private sealed class PingSession : ToolSession, ITailscalePingHandler
+    private sealed class TailscalePing : ToolSession, ITailscalePingHandler
     {
         private readonly Action<TailscalePingResult> _sample;
         private readonly Action<string> _failed;
 
-        public PingSession(CommandClient client, string tag, string address,
+        public TailscalePing(CommandClient client, string tag, string address,
             Action<TailscalePingResult> sample, Action<string> failed)
         {
             _sample = sample;

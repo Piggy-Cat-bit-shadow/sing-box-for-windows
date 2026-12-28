@@ -40,15 +40,16 @@ internal sealed partial class ToolsPage
     private void TryOpenInbox()
     {
         if (_requestedInbox is not { } tag || !_local || !IsLoaded || _client == null ||
-            _status?.SupportsTaildrop != true || SshEndpoints.Length == 0)
+            _status?.SupportsTaildrop != true || _tailscaleEndpoints.Length == 0)
             return;
         _requestedInbox = null;
-        if (!SshEndpoints.Any(endpoint => endpoint.EndpointTag == tag)) tag = SshEndpoints[0].EndpointTag;
+        if (FindTailscaleEndpoint(tag) == null) tag = _tailscaleEndpoints[0].EndpointTag;
         OpenTaildropPage(tag);
     }
 
     private void OpenTaildropPage(string tag)
     {
+        if (FindTailscaleEndpoint(tag) is not { BackendState: "Running" }) return;
         if (_stack.Count > 0 && _stack[^1] is TaildropInboxPage current && current.EndpointTag == tag)
             return;
         Push(new TaildropInboxPage(this, tag));
@@ -90,6 +91,7 @@ internal sealed partial class ToolsPage
 
     private void StartTaildropSend(string tag, string stableID, string peerName, string[] paths, bool openInbox = true)
     {
+        if (FindTailscaleEndpoint(tag) is not { BackendState: "Running" }) return;
         var transfer = new SendTransfer(this, _server, tag, peerName);
         _sendTransfers.Add(transfer);
         SyncRootEndpoints();
@@ -364,6 +366,7 @@ internal sealed partial class ToolsPage
             _root.Children.Add(_filesSection);
             _scroll = ToolUI.PageScroll(_root);
 
+            _page.TailscaleUpdated += UpdateEndpoint;
             _page.TaildropSendsUpdated += SyncSendSection;
             _page.TaildropDownloadsUpdated += SyncDownloadStates;
             if (_page._client is { } client)
@@ -382,6 +385,12 @@ internal sealed partial class ToolsPage
         }
 
         public override void OnNavigatedFrom() => _navigated = false;
+
+        private void UpdateEndpoint()
+        {
+            if (_page.FindTailscaleEndpoint(EndpointTag) is not { BackendState: "Running" })
+                _page.PopIfCurrent(this);
+        }
 
         private void UpdateSectionSpacing()
         {
@@ -618,6 +627,7 @@ internal sealed partial class ToolsPage
         public override void Dispose()
         {
             _disposed = true;
+            _page.TailscaleUpdated -= UpdateEndpoint;
             _page.TaildropSendsUpdated -= SyncSendSection;
             _page.TaildropDownloadsUpdated -= SyncDownloadStates;
             if (_session != null)

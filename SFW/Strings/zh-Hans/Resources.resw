@@ -1053,11 +1053,17 @@
   <data name="NativeCrash" xml:space="preserve">
     <value>原生崩溃</value>
   </data>
+  <data name="NetBirdAddresses" xml:space="preserve">
+    <value>NetBird 地址</value>
+  </data>
   <data name="Network" xml:space="preserve">
     <value>网络</value>
   </data>
   <data name="NetworkQuality" xml:space="preserve">
     <value>网络质量</value>
+  </data>
+  <data name="Networks" xml:space="preserve">
+    <value>网络</value>
   </data>
   <data name="NewProfile" xml:space="preserve">
     <value>新建配置</value>
@@ -1262,6 +1268,12 @@
   </data>
   <data name="RedoButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
     <value>重做</value>
+  </data>
+  <data name="RelayServer" xml:space="preserve">
+    <value>中继服务器</value>
+  </data>
+  <data name="RelayedConnection" xml:space="preserve">
+    <value>中继连接</value>
   </data>
   <data name="ReleasesMenuFlyoutItem.Text" xml:space="preserve">
     <value>Releases</value>

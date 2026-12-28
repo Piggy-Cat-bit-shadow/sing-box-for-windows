@@ -124,6 +124,16 @@ public sealed partial class TerminalWindow : Window
         tab.Tag = null;
     }
 
+    internal void CloseSessions(Func<SshTarget, bool> shouldClose)
+    {
+        foreach (var tab in Tabs.TabItems.OfType<TabViewItem>().ToArray())
+        {
+            if (tab.Tag is not TerminalSession session || !shouldClose(session.Target)) continue;
+            NewTabMenu.Hide();
+            CloseTab(tab);
+        }
+    }
+
     private void OnTabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args) => CloseTab(args.Tab);
 
     private void OnAddTab(TabView sender, object args)

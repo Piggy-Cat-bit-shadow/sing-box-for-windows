@@ -541,8 +541,10 @@ public sealed partial class MainWindow : Window
         try
         {
             var target = SshTarget.Load(_preferences, _runtime.Remote, endpointTag, peer);
-            var selected = await target.PromptAsync(Root.XamlRoot, _preferences);
-            if (selected != null && _runtime.Client == client) ShowTerminal(selected);
+            var dialog = new SshOptionsDialog(target, _preferences);
+            if (await _tools.ShowTailscaleDialogAsync(endpointTag, dialog, status => status.BackendState == "Running") &&
+                dialog.ResultTarget is { } selected && _runtime.Client == client)
+                ShowTerminal(selected);
         }
         catch (Exception error) { ShowError(error.Message); }
     }
@@ -550,7 +552,7 @@ public sealed partial class MainWindow : Window
     private IEnumerable<SshTarget> QuickTargets(SshTarget current)
     {
         if (_runtime.Remote != current.Server) yield break;
-        foreach (var endpoint in _tools.SshEndpoints)
+        foreach (var endpoint in _tools.RunningTailscaleEndpoints)
         {
             foreach (var peer in endpoint.UserGroups.SelectMany(group => group.Peers))
             {
@@ -568,10 +570,14 @@ public sealed partial class MainWindow : Window
         try
         {
             var window = new TerminalWindow(target, _preferences, Root.RequestedTheme, QuickTargets, ShowTerminal);
+            void CloseStoppedSessions() => window.CloseSessions(session => session.Server == _runtime.Remote &&
+                _tools.FindTailscaleEndpoint(session.Endpoint) is { BackendState: "Stopped" });
+            _tools.TailscaleUpdated += CloseStoppedSessions;
             window.Notification += _tray.Notify;
             _terminals.Add(window);
             window.Closed += (_, _) =>
             {
+                _tools.TailscaleUpdated -= CloseStoppedSessions;
                 _terminals.Remove(window);
                 QuitIfUnattended();
             };

@@ -185,6 +185,11 @@
                 <Setter Property="Fill" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
             </Style>
 
+            <Style x:Key="IdleDotStyle" TargetType="Ellipse">
+                <Setter Property="Stroke" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
+                <Setter Property="StrokeThickness" Value="1"/>
+            </Style>
+
             <Style x:Key="CautionDotStyle" TargetType="Ellipse">
                 <Setter Property="Fill" Value="{ThemeResource SystemFillColorCautionBrush}"/>
             </Style>
