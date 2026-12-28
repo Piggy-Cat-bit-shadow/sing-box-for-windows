@@ -134,11 +134,11 @@ public sealed partial class MainWindow : Window
             if (_profileController.HasEditors)
             {
                 e.Cancel = true;
-                DispatcherQueue.TryEnqueue(Quit);
+                DispatcherQueue.TryPost(Quit);
             }
         };
         var exitRequest = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\SagerNet.SFW.Quit.{Environment.ProcessId}");
-        var exitWait = ThreadPool.RegisterWaitForSingleObject(exitRequest, (_, _) => DispatcherQueue.TryEnqueue(Quit),
+        var exitWait = ThreadPool.RegisterWaitForSingleObject(exitRequest, (_, _) => DispatcherQueue.TryPost(Quit),
             null, Timeout.Infinite, false);
         Closed += (_, _) =>
         {
@@ -158,7 +158,7 @@ public sealed partial class MainWindow : Window
         };
         _tools.SetClient(null, _runtime.Remote == null);
         _runtime.Reconnect();
-        DispatcherQueue.TryEnqueue(() =>
+        DispatcherQueue.TryPost(() =>
         {
             if (!_quitting) _ = updates.StartupAsync();
         });
