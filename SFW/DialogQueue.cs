@@ -1,8 +1,11 @@
 using System.Runtime.CompilerServices;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.Graphics;
 
 namespace SFW;
 
@@ -43,7 +46,7 @@ public static class DialogQueue
         }
     }
 
-    public static void TrackRootSize(ContentDialog dialog, Action<Windows.Foundation.Size> update)
+    public static void TrackRootSize(ContentDialog dialog, Action<Size> update)
     {
         XamlRoot? attachedRoot = null;
 
@@ -109,6 +112,7 @@ public static class DialogQueue
         }
 
         using var accentFix = new PrimaryAccentFix(dialog);
+        using var dragRegionFix = FindDescendant<TitleBar>(root) is { } titleBar ? new DragRegionFix(dialog, titleBar, xamlRoot) : null;
 
         void OnThemeChanged(FrameworkElement sender, object args) => dialog.RequestedTheme = sender.ActualTheme;
 
@@ -431,7 +435,7 @@ public static class DialogQueue
                     ContentDialogButton.Close => "CloseButton",
                     _ => null,
                 };
-                var target = defaultButton ?? (name is null ? null : FindDescendant(dialog, name));
+                var target = defaultButton ?? (name is null ? null : FindDescendant<Control>(dialog, name));
                 target?.Focus(FocusState.Programmatic);
             };
 
@@ -463,16 +467,16 @@ public static class DialogQueue
         }
     }
 
-    private static Control? FindDescendant(DependencyObject root, string name)
+    private static T? FindDescendant<T>(DependencyObject root, string? name = null) where T : FrameworkElement
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
         {
             var child = VisualTreeHelper.GetChild(root, index);
-            if (child is Control control && control.Name == name)
+            if (child is T element && (name is null || element.Name == name))
             {
-                return control;
+                return element;
             }
-            if (FindDescendant(child, name) is { } found)
+            if (FindDescendant<T>(child, name) is { } found)
             {
                 return found;
             }
@@ -483,7 +487,7 @@ public static class DialogQueue
     private static double LabelWidth(string label)
     {
         var text = new TextBlock { Text = label };
-        text.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         return text.DesiredSize.Width;
     }
 
@@ -635,6 +639,110 @@ public static class DialogQueue
             _dialog.Opened -= OnOpened;
             _dialog.UnregisterPropertyChangedCallback(ContentDialog.IsPrimaryButtonEnabledProperty, _enabledToken);
             _dialog.UnregisterPropertyChangedCallback(ContentDialog.DefaultButtonProperty, _defaultButtonToken);
+        }
+    }
+
+    // WinUI 2.7 removes the custom title bar's caption region while a ContentDialog is open,
+    // and AppWindowTitleBar can reset the caption regions on any window interaction.
+    private sealed class DragRegionFix : IDisposable
+    {
+        private readonly ContentDialog _dialog;
+        private readonly TitleBar _titleBar;
+        private readonly XamlRoot _xamlRoot;
+        private readonly InputNonClientPointerSource _source;
+        private FrameworkElement? _surface;
+        private RectInt32[] _regions = [];
+
+        public DragRegionFix(ContentDialog dialog, TitleBar titleBar, XamlRoot xamlRoot)
+        {
+            _dialog = dialog;
+            _titleBar = titleBar;
+            _xamlRoot = xamlRoot;
+            _source = InputNonClientPointerSource.GetForWindowId(xamlRoot.ContentIslandEnvironment.AppWindowId);
+            dialog.Opened += OnOpened;
+            dialog.Closed += OnClosed;
+        }
+
+        private void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
+        {
+            Detach();
+            _surface = FindDescendant<Border>(sender, "BackgroundElement");
+            _titleBar.LayoutUpdated += OnLayoutUpdated;
+            _source.WindowRectChanged += OnWindowRectChanged;
+            Update();
+        }
+
+        private void OnClosed(ContentDialog sender, ContentDialogClosedEventArgs args)
+        {
+            Detach();
+            if (_titleBar.IsLoaded)
+            {
+                Apply([]);
+            }
+        }
+
+        private void OnLayoutUpdated(object? sender, object args) => Update();
+
+        private void OnWindowRectChanged(InputNonClientPointerSource sender, WindowRectChangedEventArgs args) => Update();
+
+        private void Update()
+        {
+            if (!_titleBar.IsLoaded)
+            {
+                return;
+            }
+            var bar = Bounds(_titleBar);
+            var surface = _surface is { IsLoaded: true } ? Bounds(_surface) : Rect.Empty;
+            surface.Intersect(bar);
+            RectInt32[] regions = surface.IsEmpty
+                ? [Region(bar.Left, bar.Top, bar.Right, bar.Bottom)]
+                :
+                [
+                    Region(bar.Left, bar.Top, surface.Left, bar.Bottom),
+                    Region(surface.Left, bar.Top, surface.Right, surface.Top),
+                    Region(surface.Right, bar.Top, bar.Right, bar.Bottom),
+                ];
+            Apply(regions.Where(region => region.Width > 0 && region.Height > 0).ToArray());
+        }
+
+        private static Rect Bounds(FrameworkElement element) =>
+            element.TransformToVisual(null).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+
+        private RectInt32 Region(double left, double top, double right, double bottom)
+        {
+            var scale = _xamlRoot.RasterizationScale;
+            var x = (int)Math.Round(left * scale);
+            var y = (int)Math.Round(top * scale);
+            return new RectInt32(x, y, (int)Math.Round(right * scale) - x, (int)Math.Round(bottom * scale) - y);
+        }
+
+        private void Apply(RectInt32[] regions)
+        {
+            var current = _source.GetRegionRects(NonClientRegionKind.Caption).ToList();
+            if (regions.SequenceEqual(_regions) && regions.All(current.Contains))
+            {
+                return;
+            }
+            foreach (var region in _regions)
+            {
+                current.Remove(region);
+            }
+            current.AddRange(regions);
+            _regions = regions;
+            _source.SetRegionRects(NonClientRegionKind.Caption, current.ToArray());
+        }
+
+        private void Detach()
+        {
+            _titleBar.LayoutUpdated -= OnLayoutUpdated;
+            _source.WindowRectChanged -= OnWindowRectChanged;
+        }
+
+        public void Dispose()
+        {
+            _dialog.Opened -= OnOpened;
+            _dialog.Closed -= OnClosed;
+            Detach();
         }
     }
 }
