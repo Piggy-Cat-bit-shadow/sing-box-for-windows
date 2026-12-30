@@ -96,10 +96,13 @@ public sealed partial class LogsPage : UserControl
         };
 
         SyncLevelChecks();
+        UpdateEmptyState();
         _timer.Tick += (_, _) => Refresh(forceScroll: false);
         runtime.LogsUpdated += () =>
         {
-            if (IsLoaded && !Paused && !_timer.IsEnabled) _timer.Start();
+            if (!IsLoaded || Paused) return;
+            if (runtime.Logs.Count == 0) Refresh(forceScroll: false);
+            else if (!_timer.IsEnabled) _timer.Start();
         };
         runtime.Changed += () =>
         {
@@ -124,8 +127,7 @@ public sealed partial class LogsPage : UserControl
     private void OptionsMenuOpening(object? sender, object e)
     {
         SyncLevelChecks();
-        if (_query != Search.Text.Trim()) Refresh(forceScroll: true);
-        CopyItem.IsEnabled = SaveItem.IsEnabled = ShareItem.IsEnabled = _filtered.Count > 0;
+        Refresh(forceScroll: false);
         ClearItem.IsEnabled = _runtime.Phase == ServicePhase.Connected && (_runtime.Running || _runtime.Logs.Count > 0);
     }
 
@@ -340,7 +342,9 @@ public sealed partial class LogsPage : UserControl
 
     private void UpdateEmptyState()
     {
-        var empty = _rendered == 0 && (_snapshot ?? _runtime.Logs).Count == 0;
+        var empty = (_snapshot ?? _runtime.Logs).Count == 0;
+        _pauseButton.IsEnabled = !empty;
+        CopyItem.IsEnabled = SaveItem.IsEnabled = ShareItem.IsEnabled = _filtered.Count > 0;
         var connecting = empty && _runtime.Phase == ServicePhase.Connecting;
         EmptySpinner.IsActive = connecting;
         EmptySpinner.Visibility = connecting ? Visibility.Visible : Visibility.Collapsed;
